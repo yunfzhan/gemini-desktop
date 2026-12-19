@@ -46,6 +46,7 @@ describe('setupHeaderStripping', () => {
         expect(filter.urls).toContain('*://gemini.google.com/*');
         expect(filter.urls).toContain('*://*.gemini.google.com/*');
         expect(filter.urls).toContain('*://aistudio.google.com/*');
+        expect(filter.urls).toContain('*://*.google.com/search*');
     });
 
     describe('header stripping', () => {
@@ -134,6 +135,22 @@ describe('setupHeaderStripping', () => {
 
             expect(result!.responseHeaders['cache-control']).toEqual(['max-age=3600']);
             expect(result!.responseHeaders['set-cookie']).toEqual(['session=abc123']);
+        });
+
+        it('removes X-Frame-Options header (mixed case)', () => {
+            const details = {
+                responseHeaders: {
+                    'X-Frame-OPTIONS': ['SAMEORIGIN'],
+                    'Content-Type': ['text/html'],
+                },
+            };
+
+            let result: { responseHeaders: Record<string, string[]> } | undefined;
+            headerCallback(details, (res) => {
+                result = res;
+            });
+
+            expect(result!.responseHeaders['X-Frame-OPTIONS']).toBeUndefined();
         });
 
         it('handles missing CSP headers gracefully', () => {

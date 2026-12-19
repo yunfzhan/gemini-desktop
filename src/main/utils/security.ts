@@ -25,6 +25,7 @@ export function setupHeaderStripping(session: Session): void {
         '*://*.gemini.google.com/*',
         '*://aistudio.google.com/*',
         '*://*.google.com/gemini/*',
+        '*://*.google.com/search*',
         '*://accounts.google.com/*',
         '*://ogs.google.com/*',
         // Allow localhost for integration testing
@@ -35,20 +36,19 @@ export function setupHeaderStripping(session: Session): void {
     session.webRequest.onHeadersReceived({ urls: allowedUrls }, (details, callback) => {
         const responseHeaders = { ...details.responseHeaders };
 
-        // Remove X-Frame-Options header (case-insensitive)
-        delete responseHeaders['x-frame-options'];
-        delete responseHeaders['X-Frame-Options'];
-
-        // Remove frame-ancestors from CSP if present
-        if (responseHeaders['content-security-policy']) {
-            responseHeaders['content-security-policy'] = responseHeaders['content-security-policy'].map((csp) =>
-                csp.replace(/frame-ancestors[^;]*(;|$)/gi, '')
-            );
-        }
-        if (responseHeaders['Content-Security-Policy']) {
-            responseHeaders['Content-Security-Policy'] = responseHeaders['Content-Security-Policy'].map((csp) =>
-                csp.replace(/frame-ancestors[^;]*(;|$)/gi, '')
-            );
+        // Remove X-Frame-Options and strip frame-ancestors from CSP (case-insensitive)
+        for (const headerName of Object.keys(responseHeaders)) {
+            const lowerName = headerName.toLowerCase();
+            if (lowerName === 'x-frame-options') {
+                delete responseHeaders[headerName];
+            } else if (lowerName === 'content-security-policy') {
+                const cspValues = responseHeaders[headerName];
+                if (cspValues) {
+                    responseHeaders[headerName] = cspValues.map((csp) =>
+                        csp.replace(/frame-ancestors[^;]*(;|$)/gi, '')
+                    );
+                }
+            }
         }
 
         callback({ responseHeaders });
