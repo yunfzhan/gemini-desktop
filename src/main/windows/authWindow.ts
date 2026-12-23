@@ -137,6 +137,12 @@ export default class AuthWindow extends BaseWindow {
             this.emit('closed');
         });
 
+        // Prevent OAuth pages from blocking window close or app quit via beforeunload
+        authWindow.webContents.on('will-prevent-unload', (event) => {
+            this.logger.log('Allowing auth window unload');
+            event.preventDefault();
+        });
+
         // Handle unresponsive renderer
         authWindow.on('unresponsive', () => {
             this.logger.warn('Auth window became unresponsive');

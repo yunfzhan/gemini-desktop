@@ -327,4 +327,38 @@ describe('MainWindow', () => {
             expect(winMock.setFullScreen).not.toHaveBeenCalled();
         });
     });
+
+    describe('close and will-prevent-unload handlers', () => {
+        it('bypasses will-prevent-unload when quitting', () => {
+            const win = mainWindow.create();
+            const call = (win.webContents.on as any).mock.calls.find(
+                (c: [string, unknown]) => c[0] === 'will-prevent-unload'
+            );
+            expect(call).toBeDefined();
+
+            const handler = call[1] as (event: { preventDefault: () => void }) => void;
+            const event = { preventDefault: vi.fn() };
+
+            mainWindow.setQuitting(true);
+            handler(event);
+
+            expect(event.preventDefault).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not bypass will-prevent-unload when not quitting', () => {
+            const win = mainWindow.create();
+            const call = (win.webContents.on as any).mock.calls.find(
+                (c: [string, unknown]) => c[0] === 'will-prevent-unload'
+            );
+            expect(call).toBeDefined();
+
+            const handler = call[1] as (event: { preventDefault: () => void }) => void;
+            const event = { preventDefault: vi.fn() };
+
+            mainWindow.setQuitting(false);
+            handler(event);
+
+            expect(event.preventDefault).not.toHaveBeenCalled();
+        });
+    });
 });

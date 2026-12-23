@@ -327,6 +327,14 @@ export default class MainWindow extends BaseWindow {
             this.window = null;
         });
 
+        // Allow unload during app quit even if embedded pages (e.g. Gemini iframe) register beforeunload handlers
+        this.window.webContents.on('will-prevent-unload', (event) => {
+            if (this.isQuitting) {
+                this.logger.log('Allowing main window unload during app quit');
+                event.preventDefault();
+            }
+        });
+
         // Close to tray behavior
         this.window.on('close', (event) => {
             if (!this.isQuitting) {
