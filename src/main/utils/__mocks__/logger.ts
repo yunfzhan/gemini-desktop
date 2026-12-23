@@ -34,6 +34,28 @@ export const mockLogger = {
  */
 export const createLogger = vi.fn().mockReturnValue(mockLogger);
 
+const BROKEN_STDIO_ERROR_CODES = new Set([
+    'EPIPE',
+    'EIO',
+    'EBADF',
+    'ERR_STREAM_DESTROYED',
+    'ERR_STREAM_WRITE_AFTER_END',
+]);
+
+export const isBrokenStdioError = vi.fn((error: unknown): boolean => {
+    if (!error || typeof error !== 'object') {
+        return false;
+    }
+    const err = error as NodeJS.ErrnoException;
+    if (typeof err.code === 'string' && BROKEN_STDIO_ERROR_CODES.has(err.code)) {
+        return true;
+    }
+    return typeof err.message === 'string' && /\b(EPIPE|EIO|EBADF)\b/.test(err.message);
+});
+
+export const ensureStdioErrorGuards = vi.fn();
+export const resetStdioErrorState = vi.fn();
+
 /**
  * Resets all mock functions. Call in beforeEach if needed.
  */
@@ -43,6 +65,9 @@ export function resetMockLogger(): void {
     mockLogger.warn.mockClear();
     mockLogger.debug.mockClear();
     createLogger.mockClear();
+    isBrokenStdioError.mockClear();
+    ensureStdioErrorGuards.mockClear();
+    resetStdioErrorState.mockClear();
 }
 
 // Auto-reset between tests when this module is imported

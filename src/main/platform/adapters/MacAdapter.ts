@@ -134,9 +134,12 @@ export class MacAdapter implements PlatformAdapter {
     }
 
     /**
-     * macOS: show and focus, no taskbar restoration needed.
+     * macOS: restore if minimized, then show and focus (no taskbar restoration needed).
      */
     restoreFromTray(window: Electron.BrowserWindow): void {
+        if (window.isMinimized?.()) {
+            window.restore();
+        }
         window.show();
         window.focus();
     }

@@ -1,14 +1,25 @@
 /**
  * Unit tests for logger utility.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createLogger } from '../../../src/main/utils/logger';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { EventEmitter } from 'node:events';
+import {
+    createLogger,
+    ensureStdioErrorGuards,
+    isBrokenStdioError,
+    resetStdioErrorState,
+} from '../../../src/main/utils/logger';
 
 describe('createLogger', () => {
     beforeEach(() => {
+        resetStdioErrorState();
         vi.spyOn(console, 'log').mockImplementation(() => {});
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        resetStdioErrorState();
     });
 
     it('creates logger with prefix', () => {
@@ -130,6 +141,53 @@ describe('createLogger', () => {
             const logger = createLogger('[Test]');
             expect(() => logger.warn('test')).not.toThrow();
             mockConsole.mockRestore();
+        });
+    });
+
+    describe('asynchronous stdio stream error guards', () => {
+        it('detects broken stdio error codes and messages', () => {
+            const eioError = Object.assign(new Error('write EIO'), { code: 'EIO' });
+            const ebadfError = Object.assign(new Error('write EBADF'), { code: 'EBADF' });
+            const msgError = new Error('write EPIPE failed');
+            const regularError = new Error('Regular runtime failure');
+
+            expect(isBrokenStdioError(eioError)).toBe(true);
+            expect(isBrokenStdioError(ebadfError)).toBe(true);
+            expect(isBrokenStdioError(msgError)).toBe(true);
+            expect(isBrokenStdioError(regularError)).toBe(false);
+            expect(isBrokenStdioError(null)).toBe(false);
+        });
+
+        it('attaches stream error listeners idempotently without duplicate registrations', () => {
+            const fakeStream = new EventEmitter();
+
+            ensureStdioErrorGuards([fakeStream]);
+            ensureStdioErrorGuards([fakeStream]);
+
+            expect(fakeStream.listenerCount('error')).toBe(1);
+            expect(() =>
+                fakeStream.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' }))
+            ).not.toThrow();
+        });
+
+        it('skips further console writes after stdout/stderr emits a broken stdio error', () => {
+            const logger = createLogger('[Test]');
+
+            process.stderr.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' }));
+            logger.error('should be skipped');
+            logger.warn('should also be skipped');
+
+            expect(console.error).not.toHaveBeenCalled();
+            expect(console.warn).not.toHaveBeenCalled();
+
+            // stdout should remain unaffected until it errors
+            logger.log('still works');
+            expect(console.log).toHaveBeenCalledWith('[Test] still works');
+
+            process.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+            vi.mocked(console.log).mockClear();
+            logger.log('now skipped');
+            expect(console.log).not.toHaveBeenCalled();
         });
     });
 });

@@ -102,6 +102,19 @@ vi.mock('../../../src/main/store', () => ({
     default: vi.fn(),
 }));
 
+const mockWindowManagerInstances = vi.hoisted(
+    () =>
+        [] as Array<{
+            setQuitting: ReturnType<typeof vi.fn>;
+            getMainWindow: ReturnType<typeof vi.fn>;
+            getMainWindowInstance: ReturnType<typeof vi.fn>;
+            createMainWindow: ReturnType<typeof vi.fn>;
+            restoreFromTray: ReturnType<typeof vi.fn>;
+            setAlwaysOnTop: ReturnType<typeof vi.fn>;
+            isAlwaysOnTop: ReturnType<typeof vi.fn>;
+        }>
+);
+
 vi.mock('../../../src/main/managers/windowManager', () => {
     return {
         default: class WindowManager {
@@ -113,6 +126,7 @@ vi.mock('../../../src/main/managers/windowManager', () => {
             setAlwaysOnTop = vi.fn();
             isAlwaysOnTop = vi.fn().mockReturnValue(false);
             constructor() {
+                mockWindowManagerInstances.push(this);
                 return;
             }
         },
@@ -124,6 +138,7 @@ vi.mock('../../../src/main/managers/ipcManager', () => {
         default: class IpcManager {
             setupIpcHandlers = vi.fn();
             setNotificationManager = vi.fn();
+            getTabStateIpcHandler = vi.fn().mockReturnValue(undefined);
             initializeTextPrediction = vi.fn().mockResolvedValue(undefined);
             dispose = vi.fn();
             constructor() {
@@ -226,14 +241,52 @@ vi.mock('../../../src/main/managers/menuManager', () => {
 });
 
 describe('main.ts', () => {
+    const trackedProcessEvents = ['uncaughtException', 'unhandledRejection', 'SIGTERM', 'SIGINT'] as const;
+    let initialProcessListeners: Map<(typeof trackedProcessEvents)[number], Set<(...args: unknown[]) => void>>;
+
     beforeEach(() => {
         vi.resetModules();
         vi.clearAllMocks();
+        mockWindowManagerInstances.length = 0;
+
+        initialProcessListeners = new Map(
+            trackedProcessEvents.map((eventName) => [
+                eventName,
+                new Set(process.listeners(eventName) as Array<(...args: unknown[]) => void>),
+            ])
+        );
     });
 
     afterEach(() => {
+        for (const eventName of trackedProcessEvents) {
+            const before = initialProcessListeners.get(eventName) ?? new Set();
+            for (const listener of process.listeners(eventName) as Array<(...args: unknown[]) => void>) {
+                if (!before.has(listener)) {
+                    process.removeListener(eventName, listener);
+                }
+            }
+        }
+        vi.useRealTimers();
+        vi.restoreAllMocks();
         vi.resetModules();
     });
+
+    const getLatestRegisteredHandler = (
+        eventName: (typeof trackedProcessEvents)[number]
+    ): ((...args: unknown[]) => void) => {
+        const before = initialProcessListeners.get(eventName) ?? new Set();
+        const added = (process.listeners(eventName) as Array<(...args: unknown[]) => void>).filter(
+            (listener) => !before.has(listener)
+        );
+        expect(added.length).toBeGreaterThan(0);
+        return added[added.length - 1]!;
+    };
+
+    const getActivateHandler = (): ((event: unknown, hasVisibleWindows?: boolean) => void) => {
+        const call = vi.mocked(mockApp.on).mock.calls.find(([eventName]) => eventName === 'activate');
+        expect(call).toBeDefined();
+        return call![1] as (event: unknown, hasVisibleWindows?: boolean) => void;
+    };
 
     it('calls adapter.applyAppConfiguration() on startup', async () => {
         await import('../../../src/main/main');
@@ -255,5 +308,134 @@ describe('main.ts', () => {
             ([flag, value]) => flag === 'enable-features' && value === 'GlobalShortcutsPortal'
         );
         expect(hasGlobalShortcutsPortal).toBe(false);
+    });
+
+    describe('activate event (macOS dock click)', () => {
+        it('restores a hidden main window when activate fires', async () => {
+            await import('../../../src/main/main');
+            await Promise.resolve();
+
+            const wm = mockWindowManagerInstances[mockWindowManagerInstances.length - 1]!;
+            wm.createMainWindow.mockClear();
+            wm.getMainWindow.mockReturnValue({
+                isDestroyed: vi.fn().mockReturnValue(false),
+                isVisible: vi.fn().mockReturnValue(false),
+                isMinimized: vi.fn().mockReturnValue(false),
+            });
+
+            const activateHandler = getActivateHandler();
+            activateHandler({}, false);
+
+            expect(wm.restoreFromTray).toHaveBeenCalledTimes(1);
+            expect(wm.createMainWindow).not.toHaveBeenCalled();
+        });
+
+        it('restores a minimized main window when activate fires', async () => {
+            await import('../../../src/main/main');
+            await Promise.resolve();
+
+            const wm = mockWindowManagerInstances[mockWindowManagerInstances.length - 1]!;
+            wm.createMainWindow.mockClear();
+            wm.getMainWindow.mockReturnValue({
+                isDestroyed: vi.fn().mockReturnValue(false),
+                isVisible: vi.fn().mockReturnValue(true),
+                isMinimized: vi.fn().mockReturnValue(true),
+            });
+
+            const activateHandler = getActivateHandler();
+            activateHandler({}, true);
+
+            expect(wm.restoreFromTray).toHaveBeenCalledTimes(1);
+            expect(wm.createMainWindow).not.toHaveBeenCalled();
+        });
+
+        it('does not restore or recreate when main window is already visible and hasVisibleWindows is true', async () => {
+            await import('../../../src/main/main');
+            await Promise.resolve();
+
+            const wm = mockWindowManagerInstances[mockWindowManagerInstances.length - 1]!;
+            wm.createMainWindow.mockClear();
+            wm.getMainWindow.mockReturnValue({
+                isDestroyed: vi.fn().mockReturnValue(false),
+                isVisible: vi.fn().mockReturnValue(true),
+                isMinimized: vi.fn().mockReturnValue(false),
+            });
+
+            const activateHandler = getActivateHandler();
+            activateHandler({}, true);
+
+            expect(wm.restoreFromTray).not.toHaveBeenCalled();
+            expect(wm.createMainWindow).not.toHaveBeenCalled();
+        });
+
+        it('recreates main window when main window is missing and no windows are visible', async () => {
+            await import('../../../src/main/main');
+            await Promise.resolve();
+
+            const wm = mockWindowManagerInstances[mockWindowManagerInstances.length - 1]!;
+            wm.createMainWindow.mockClear();
+            wm.getMainWindow.mockReturnValue(null);
+
+            const activateHandler = getActivateHandler();
+            activateHandler({}, false);
+
+            expect(wm.createMainWindow).toHaveBeenCalledWith({ startHidden: false });
+            expect(wm.restoreFromTray).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('uncaughtException and gracefulShutdown guards', () => {
+        it('ignores broken stdio errors (EIO/EPIPE) without shutting down', async () => {
+            vi.useFakeTimers();
+            const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+
+            await import('../../../src/main/main');
+            const handler = getLatestRegisteredHandler('uncaughtException');
+            const wm = mockWindowManagerInstances[mockWindowManagerInstances.length - 1]!;
+
+            handler(Object.assign(new Error('write EIO'), { code: 'EIO' }));
+            handler(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+
+            vi.advanceTimersByTime(1000);
+
+            expect(wm.setQuitting).not.toHaveBeenCalled();
+            expect(exitSpy).not.toHaveBeenCalled();
+        });
+
+        it('exits immediately on re-entrant uncaughtException during shutdown instead of looping', async () => {
+            vi.useFakeTimers();
+            const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+
+            await import('../../../src/main/main');
+            const handler = getLatestRegisteredHandler('uncaughtException');
+            const wm = mockWindowManagerInstances[mockWindowManagerInstances.length - 1]!;
+
+            handler(new Error('Fatal crash 1'));
+            expect(wm.setQuitting).toHaveBeenCalledTimes(1);
+            expect(exitSpy).not.toHaveBeenCalled();
+
+            // Second fatal exception during shutdown must force exit instead of re-entering shutdown
+            handler(new Error('Fatal crash 2'));
+            expect(exitSpy).toHaveBeenCalledWith(1);
+            expect(wm.setQuitting).toHaveBeenCalledTimes(1);
+        });
+
+        it('guards gracefulShutdown against duplicate SIGTERM signals', async () => {
+            vi.useFakeTimers();
+            const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+
+            await import('../../../src/main/main');
+            const sigtermHandler = getLatestRegisteredHandler('SIGTERM');
+            const wm = mockWindowManagerInstances[mockWindowManagerInstances.length - 1]!;
+
+            sigtermHandler();
+            sigtermHandler();
+
+            vi.advanceTimersByTime(500);
+
+            expect(wm.setQuitting).toHaveBeenCalledTimes(1);
+            expect(exitSpy).toHaveBeenCalledTimes(1);
+            expect(exitSpy).toHaveBeenCalledWith(0);
+        });
     });
 });

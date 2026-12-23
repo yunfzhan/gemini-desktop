@@ -602,6 +602,40 @@ describe('MacAdapter', () => {
             expect(mockWindow.focus).toHaveBeenCalled();
             expect(mockWindow.setSkipTaskbar).not.toHaveBeenCalled();
         });
+
+        it('should restore minimized window before showing and focusing', () => {
+            const mockWindow = {
+                isDestroyed: vi.fn().mockReturnValue(false),
+                isMinimized: vi.fn().mockReturnValue(true),
+                restore: vi.fn(),
+                show: vi.fn(),
+                focus: vi.fn(),
+                setSkipTaskbar: vi.fn(),
+            } as unknown as Electron.BrowserWindow;
+
+            adapter.restoreFromTray(mockWindow);
+
+            expect(mockWindow.restore).toHaveBeenCalled();
+            expect(mockWindow.show).toHaveBeenCalled();
+            expect(mockWindow.focus).toHaveBeenCalled();
+        });
+
+        it('should not call restore() when window is not minimized', () => {
+            const mockWindow = {
+                isDestroyed: vi.fn().mockReturnValue(false),
+                isMinimized: vi.fn().mockReturnValue(false),
+                restore: vi.fn(),
+                show: vi.fn(),
+                focus: vi.fn(),
+                setSkipTaskbar: vi.fn(),
+            } as unknown as Electron.BrowserWindow;
+
+            adapter.restoreFromTray(mockWindow);
+
+            expect(mockWindow.restore).not.toHaveBeenCalled();
+            expect(mockWindow.show).toHaveBeenCalled();
+            expect(mockWindow.focus).toHaveBeenCalled();
+        });
     });
 
     describe('shouldIncludeAppMenu()', () => {

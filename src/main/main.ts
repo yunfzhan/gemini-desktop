@@ -22,7 +22,7 @@ import { setupHeaderStripping, setupWebviewSecurity, setupMediaPermissions } fro
 import { getDistHtmlPath } from './utils/paths';
 import { getPlatformAdapter } from './platform/platformAdapterFactory';
 
-import { createLogger } from './utils/logger';
+import { createLogger, isBrokenStdioError } from './utils/logger';
 
 // Setup Logger
 const logger = createLogger('[Main]');
@@ -261,20 +261,28 @@ function cleanupAllManagers(): void {
     }
 }
 
+/** Guard to prevent re-entrant shutdown loops (e.g., repeated uncaughtException events). */
+let isShuttingDown = false;
+
 /**
  * Gracefully shut down the application.
  * Cleans up all managers before exiting.
  * @param exitCode - The exit code to use when exiting
  */
 function gracefulShutdown(exitCode: number = 0): void {
+    if (isShuttingDown) {
+        return;
+    }
+    isShuttingDown = true;
+
     logger.log(`Initiating graceful shutdown with exit code ${exitCode}...`);
 
     try {
         cleanupAllManagers();
         logger.log('Graceful shutdown completed');
     } catch (cleanupError) {
-        // Log cleanup errors but don't throw - we still need to exit
-        console.error('[Main] Error during graceful shutdown:', cleanupError);
+        // Log cleanup errors safely - we still need to exit
+        logger.error('Error during graceful shutdown:', cleanupError);
     }
 
     // Give logs time to flush, then exit
@@ -444,10 +452,23 @@ if (!gotTheLock) {
             appContext.updateManager.startPeriodicChecks();
         }
 
-        app.on('activate', () => {
-            // On macOS, recreate window when dock icon is clicked
-            if (BrowserWindow.getAllWindows().length === 0 && appContext) {
-                appContext.windowManager.createMainWindow({ startHidden: false });
+        app.on('activate', (_event, hasVisibleWindows) => {
+            if (!appContext) {
+                return;
+            }
+
+            const mainWindow = appContext.windowManager.getMainWindow();
+            if (!mainWindow || mainWindow.isDestroyed()) {
+                if (!hasVisibleWindows) {
+                    appContext.windowManager.createMainWindow({ startHidden: false });
+                }
+                return;
+            }
+
+            // On macOS, closing the main window hides it to tray instead of destroying it.
+            // Restore it when the Dock icon is clicked while the window is hidden or minimized.
+            if (!hasVisibleWindows || !mainWindow.isVisible() || mainWindow.isMinimized()) {
+                appContext.windowManager.restoreFromTray();
             }
         });
     });
@@ -520,13 +541,20 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 process.on('uncaughtException', (error) => {
+    // Ignore broken/revoked stdio errors (e.g., EPIPE/EIO when a launching terminal closes)
+    if (isBrokenStdioError(error)) {
+        return;
+    }
+
+    if (isShuttingDown) {
+        process.exit(1);
+        return;
+    }
+
     logger.error('Uncaught Exception:', {
         error: error.message,
         stack: error.stack,
     });
-
-    // Also log to console as a backup in case logger fails
-    console.error('[Main] FATAL: Uncaught Exception:', error);
 
     // Perform graceful shutdown
     gracefulShutdown(1);
